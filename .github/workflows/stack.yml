@@ -1,0 +1,91 @@
+name: Stack checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: stack-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare source footprint with base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git rev-parse --verify --quiet "${BASE:-HEAD^}^{commit}" >/dev/null; then BASE=HEAD^; fi
+          python delivery/compare.py "${BASE:-HEAD^}" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison
+          path: comparison.json
+          retention-days: 14
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - run: sdkmanager 'platforms;android-36.1' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+      - name: Ephemeral preview key
+        run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -dname CN=Preview -keyalg RSA -validity 7
+      - name: Test and build the available preview variant
+        run: |
+          variant=Debug
+          if grep -qs 'publicTester {' app/build.gradle; then variant=PublicTester; fi
+          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest ":app:assemble$variant"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-report
+          path: app/build/reports/tests/
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-preview
+          path: app/build/outputs/apk/*/*.apk
+          if-no-files-found: error
+          retention-days: 5
+  report:
+    if: always() && github.event_name == 'schedule'
+    needs: [compare, android]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Track recurring six-hour failures in one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+        run: |
+          set -eu
+          title="Six-hour stack checks failing"
+          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq '.[]|select(.title=="Six-hour stack checks failing")|.number' | head -1)
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$FAILED" = true ]; then
+            if [ -z "$issue" ]; then
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "Reproduce the failure and add a regression test. $run"
+            else
+              gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "Still failing in $run"
+            fi
+          fi
