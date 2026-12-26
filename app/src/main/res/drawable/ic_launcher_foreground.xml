@@ -3,6 +3,6 @@
     <!-- Full-bleed foreground for adaptive icon (108dp safe zone).
          The PNG at 512x512 scales to fill the safe zone; Android centres it
          optically inside the rounded icon shape automatically. -->
-    <item android:drawable="@drawable/purpclaw_logo.png" />
+    <item android:drawable="@drawable/purpclaw_logo" />
 </layer-list>
 
