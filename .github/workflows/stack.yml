@@ -38,6 +38,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Validate source snapshot before toolchain setup
+        run: |
+          python -m unittest discover -s delivery -p test_android_preflight.py -v
+          python delivery/android_preflight.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -52,9 +56,10 @@ jobs:
         run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -dname CN=Preview -keyalg RSA -validity 7
       - name: Test and build the available preview variant
         run: |
-          variant=Debug
-          if grep -qs 'publicTester {' app/build.gradle; then variant=PublicTester; fi
-          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest ":app:assemble$variant"
+          gradle --no-daemon --console=plain :app:tasks --all > "$RUNNER_TEMP/android-tasks.txt"
+          variant=$(python delivery/android_preflight.py --tasks "$RUNNER_TEMP/android-tasks.txt")
+          echo "Testing and assembling preview variant: $variant"
+          gradle --no-daemon --max-workers=2 ":app:test${variant}UnitTest" ":app:assemble$variant"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
